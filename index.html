@@ -3,8 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ESP32-C3 MQTT Control</title>
+  <title>Hand Detection 2 LEDs (MQTT)</title>
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body {
@@ -12,128 +15,160 @@
       display: flex; justify-content: center;
     }
     .card {
-      width: 100%; max-width: 480px; background: #1e293b;
-      border-radius: 16px; padding: 24px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+      width: 100%; max-width: 680px; background: #1e293b;
+      border-radius: 16px; padding: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+      text-align: center;
     }
     h1 { margin: 0 0 8px; font-size: 1.35rem; }
     .status {
       display: inline-block; padding: 4px 12px; border-radius: 999px;
-      font-size: 0.85rem; margin-bottom: 16px; background: #7f1d1d; color: #fecaca;
+      font-size: 0.85rem; margin-bottom: 12px; background: #7f1d1d; color: #fecaca;
     }
     .status.online { background: #14532d; color: #bbf7d0; }
-    .field { margin-bottom: 16px; }
-    label { display: block; font-size: 0.85rem; color: #94a3b8; margin-bottom: 6px; }
-    input {
-      width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #334155;
-      background: #0f172a; color: #f8fafc; font-size: 0.95rem;
+    .video-wrap {
+      position: relative; width: 100%; max-width: 640px; margin: 0 auto 16px;
+      border-radius: 12px; overflow: hidden; background: #000;
     }
-    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
-    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 16px; }
+    video { display: none; }
+    canvas { width: 100%; height: auto; display: block; transform: scaleX(-1); }
+    .info { font-size: 1.15rem; font-weight: 700; margin-bottom: 14px; color: #38bdf8; }
+    .leds {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 16px;
+    }
+    .led {
+      background: #0f172a; border: 2px solid #334155; border-radius: 12px;
+      padding: 14px 8px; transition: all 0.2s;
+    }
+    .bulb {
+      width: 28px; height: 28px; border-radius: 50%; margin: 0 auto 8px;
+      background: #334155; transition: all 0.2s;
+    }
+    .led.on { border-color: #facc15; background: #1f2937; }
+    .led.on .bulb { background: #facc15; box-shadow: 0 0 18px #facc15; }
     button {
-      padding: 12px; border: none; border-radius: 10px; font-size: 0.95rem;
-      font-weight: 600; cursor: pointer; transition: opacity 0.15s, transform 0.1s;
-    }
-    button:active { transform: scale(0.97); }
-    .btn-on { background: #22c55e; color: #052e16; }
-    .btn-off { background: #ef4444; color: #fff; }
-    .btn-mood { background: #334155; color: #f8fafc; }
-    .btn-mood:hover { background: #475569; }
-    .btn-mic-on { background: #38bdf8; color: #082f49; }
-    .btn-mic-off { background: #64748b; color: #f8fafc; }
-    h2 { font-size: 0.95rem; color: #cbd5e1; margin: 14px 0 8px; }
-    .log {
-      background: #0f172a; border: 1px solid #334155; border-radius: 8px;
-      padding: 10px; height: 140px; overflow-y: auto; font-size: 0.8rem;
-      color: #94a3b8; font-family: monospace; white-space: pre-wrap;
+      padding: 10px 20px; border: none; border-radius: 10px; font-size: 0.95rem;
+      font-weight: 600; cursor: pointer; background: #22c55e; color: #052e16;
     }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>ESP32-C3 Control Panel</h1>
-    <div id="status" class="status">กำลังเชื่อมต่อ...</div>
+    <h1>ควบคุมไฟ GPIO 4 และ GPIO 3 ด้วยการยกนิ้ว</h1>
+    <div id="mqttStatus" class="status">กำลังเชื่อมต่อ MQTT...</div>
 
-    <div class="field">
-      <label for="topic">MQTT Topic</label>
-      <input id="topic" type="text" value="iot_class/69402040305" readonly>
+    <div class="video-wrap">
+      <video id="video" playsinline></video>
+      <canvas id="canvas" width="640" height="480"></canvas>
     </div>
 
-    <h2>หน้าจอ OLED</h2>
-    <div class="row">
-      <button class="btn-on" onclick="sendCmd('SCREEN_ON')">เปิดจอ (ON)</button>
-      <button class="btn-off" onclick="sendCmd('SCREEN_OFF')">ปิดจอ (OFF)</button>
+    <div class="info">จำนวนนิ้วที่นับได้: <span id="fingerCount">0</span> นิ้ว</div>
+
+    <div class="leds">
+      <div class="led" id="led1"><div class="bulb"></div>หลอดที่ 1 (GPIO 4)</div>
+      <div class="led" id="led2"><div class="bulb"></div>หลอดที่ 2 (GPIO 3)</div>
     </div>
 
-    <h2>เปลี่ยนหน้าตา (Moods)</h2>
-    <div class="grid">
-      <button class="btn-mood" onclick="sendCmd('CMD:normal')">ปกติ (normal)</button>
-      <button class="btn-mood" onclick="sendCmd('CMD:happy')">ยิ้ม (happy)</button>
-      <button class="btn-mood" onclick="sendCmd('CMD:angry')">โกรธ (angry)</button>
-      <button class="btn-mood" onclick="sendCmd('CMD:sleepy')">ง่วง (sleepy)</button>
-      <button class="btn-mood" onclick="sendCmd('CMD:shocked')">ตกใจ (shocked)</button>
-      <button class="btn-mood" onclick="sendCmd('CMD:duck')">เป็ด (duck)</button>
-      <button class="btn-mood" onclick="sendCmd('CMD:dog')">หมา (dog)</button>
-      <button class="btn-mood" onclick="sendCmd('CMD:music')">กราฟเสียง (music)</button>
-    </div>
-
-    <h2>ไมโครโฟนฝั่ง PC</h2>
-    <div class="row">
-      <button class="btn-mic-on" onclick="sendCmd('MIC_ON')">เปิดไมค์</button>
-      <button class="btn-mic-off" onclick="sendCmd('MIC_OFF')">ปิดไมค์</button>
-    </div>
-
-    <h2>Log ล่าสุด</h2>
-    <div id="log" class="log"></div>
+    <button id="startBtn" onclick="startCamera()">เปิดกล้องเริ่มตรวจจับ</button>
   </div>
 
   <script>
+    const TOPIC = "iot_class/69402040305";
     const BROKER_URL = "wss://broker.hivemq.com:8884/mqtt";
-    const TOPIC = document.getElementById("topic").value;
-    const statusEl = document.getElementById("status");
-    const logEl = document.getElementById("log");
 
-    function addLog(text) {
-      const time = new Date().toLocaleTimeString("th-TH");
-      logEl.textContent = `[${time}] ${text}\n` + logEl.textContent;
-    }
+    const statusEl = document.getElementById("mqttStatus");
+    const countEl = document.getElementById("fingerCount");
+    const videoEl = document.getElementById("video");
+    const canvasEl = document.getElementById("canvas");
+    const ctx = canvasEl.getContext("2d");
+
+    let lastSentCount = -1;
 
     const client = mqtt.connect(BROKER_URL, {
-      clientId: "web_ctrl_" + Math.random().toString(16).slice(2, 10),
+      clientId: "web_hand_" + Math.random().toString(16).slice(2, 10),
       clean: true,
       reconnectPeriod: 2000
     });
 
     client.on("connect", () => {
-      statusEl.textContent = "เชื่อมต่อ MQTT สำเร็จ";
+      statusEl.textContent = `MQTT เชื่อมต่อแล้ว (${TOPIC})`;
       statusEl.classList.add("online");
-      client.subscribe(TOPIC);
-      addLog(`Subscribed: ${TOPIC}`);
-    });
-
-    client.on("reconnect", () => {
-      statusEl.textContent = "กำลังเชื่อมต่อใหม่...";
-      statusEl.classList.remove("online");
     });
 
     client.on("offline", () => {
-      statusEl.textContent = "ตัดการเชื่อมต่อ";
+      statusEl.textContent = "MQTT ขาดการเชื่อมต่อ";
       statusEl.classList.remove("online");
     });
 
-    client.on("message", (topic, payload) => {
-      const msg = payload.toString();
-      if (!msg.startsWith("M:")) {
-        addLog(`← ${msg}`);
+    function updateLedUI(count) {
+      for (let i = 1; i <= 2; i++) {
+        const el = document.getElementById("led" + i);
+        if (i <= count) el.classList.add("on");
+        else el.classList.remove("on");
       }
+    }
+
+    function sendFingerCount(count) {
+      if (count !== lastSentCount) {
+        lastSentCount = count;
+        countEl.textContent = count;
+        updateLedUI(count >= 2 ? 2 : count);
+        if (client.connected) {
+          client.publish(TOPIC, `LED:${count}`);
+        }
+      }
+    }
+
+    function countFingers(lm) {
+      let fingers = 0;
+      const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+      if (dist(lm[4], lm[17]) > dist(lm[3], lm[17])) fingers++;
+
+      const tips = [8, 12, 16, 20];
+      for (const tip of tips) {
+        const isAbove = lm[tip].y < lm[tip - 2].y;
+        const isFurther = dist(lm[tip], lm[0]) > dist(lm[tip - 2], lm[0]);
+        if (isAbove && isFurther) fingers++;
+      }
+      return fingers;
+    }
+
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.65,
+      minTrackingConfidence: 0.65
     });
 
-    function sendCmd(cmd) {
-      if (!client.connected) {
-        addLog("⚠️ ยังไม่ได้เชื่อมต่อ Broker");
-        return;
+    hands.onResults((results) => {
+      ctx.save();
+      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      ctx.drawImage(results.image, 0, 0, canvasEl.width, canvasEl.height);
+
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        const lm = results.multiHandLandmarks[0];
+        drawConnectors(ctx, lm, HAND_CONNECTIONS, { color: "#22c55e", lineWidth: 3 });
+        drawLandmarks(ctx, lm, { color: "#ef4444", lineWidth: 1, radius: 4 });
+        const count = countFingers(lm);
+        sendFingerCount(count);
+      } else {
+        sendFingerCount(0);
       }
-      client.publish(TOPIC, cmd);
-      addLog(`→ ${cmd}`);
+      ctx.restore();
+    });
+
+    function startCamera() {
+      document.getElementById("startBtn").style.display = "none";
+      const camera = new Camera(videoEl, {
+        onFrame: async () => {
+          await hands.send({ image: videoEl });
+        },
+        width: 640,
+        height: 480
+      });
+      camera.start();
     }
   </script>
 </body>
