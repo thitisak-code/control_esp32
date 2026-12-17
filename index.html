@@ -61,7 +61,7 @@
       <canvas id="canvas" width="640" height="480"></canvas>
     </div>
 
-    <div class="info">จำนวนนิ้วที่นับได้: <span id="fingerCount">0</span> นิ้ว</div>
+    <div class="info">จำนวนนิ้วที่นับได้: <span id="fingerCount">0</span> นิ้ว (ไม่นับนิ้วโป้ง)</div>
 
     <div class="leds">
       <div class="led" id="led1"><div class="bulb"></div>หลอดที่ 1 (GPIO 4)</div>
@@ -121,8 +121,8 @@
     function countFingers(lm) {
       let fingers = 0;
       const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-      if (dist(lm[4], lm[17]) > dist(lm[3], lm[17])) fingers++;
 
+      // นับเฉพาะนิ้วชี้ (8), กลาง (12), นาง (16), ก้อย (20) — ไม่นับนิ้วโป้ง
       const tips = [8, 12, 16, 20];
       for (const tip of tips) {
         const isAbove = lm[tip].y < lm[tip - 2].y;
